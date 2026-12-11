@@ -93,6 +93,14 @@ test('the MCP server serves the published posts and pages only', async () => {
   const shaped = JSON.parse(toolText(await client.callTool({ name: 'get_post', arguments: { id: shaping.id } })));
   expect(shaped.content).toBe('Shaping Fold the dough\'s edges in. Fold Roll');
 
+  // The title decodes the entity wptexturize makes from an apostrophe, and the trimmed excerpt ends in a
+  // plain ellipsis with no entity left, rather than reaching the model as "Don&#8217;t" or "&hellip;".
+  const proof = await client.callTool({ name: 'search_posts', arguments: { query: 'autolyse' } });
+  const [note] = JSON.parse(toolText(proof));
+  expect(note.title).toBe('Don’t rush the proof');
+  expect(note.excerpt).not.toContain('&');
+  expect(note.excerpt.endsWith('…')).toBe(true);
+
   const draft = await client.callTool({ name: 'search_posts', arguments: { query: 'rye' } });
   expect(toolText(draft)).toContain('No post or page matches');
   const missing = await client.callTool({ name: 'get_post', arguments: { id: 999999 } });

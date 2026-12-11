@@ -186,10 +186,18 @@ final class AIConnect_Mcp {
 	private static function summary( WP_Post $post ): array {
 		return array(
 			'id'      => $post->ID,
-			'title'   => wp_specialchars_decode( get_the_title( $post ), ENT_QUOTES ),
+			// get_the_title() runs wptexturize, so a straight apostrophe comes back as the entity &#8217;, which
+			// wp_specialchars_decode() leaves alone; decode every entity so the model reads the plain character.
+			'title'   => self::decode_entities( get_the_title( $post ) ),
 			'url'     => get_permalink( $post ),
 			'date'    => get_post_time( 'Y-m-d', true, $post ),
-			'excerpt' => wp_trim_words( self::plain_text( self::excerpt_source( $post ) ), self::EXCERPT_WORDS ),
+			// wp_trim_words() appends &hellip; by default, after plain_text() has decoded the body; pass the
+			// ellipsis as a character so the trimmed excerpt never ends in that literal entity.
+			'excerpt' => wp_trim_words(
+				self::plain_text( self::excerpt_source( $post ) ),
+				self::EXCERPT_WORDS,
+				self::decode_entities( '&hellip;' )
+			),
 		);
 	}
 
@@ -210,8 +218,18 @@ final class AIConnect_Mcp {
 	private static function plain_text( string $html ): string {
 		$clean   = strip_shortcodes( $html );
 		$spaced  = preg_replace( self::BLOCK_TAGS, ' <', $clean ) ?? $clean;
-		$decoded = html_entity_decode( wp_strip_all_tags( $spaced ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+		$decoded = self::decode_entities( wp_strip_all_tags( $spaced ) );
 		return trim( preg_replace( '/\s+/u', ' ', $decoded ) ?? $decoded );
+	}
+
+	/**
+	 * Decode every HTML entity, numeric or named, to the character it stands for, so the model reads plain
+	 * text and never an encoded form such as &#8217; for an apostrophe or &hellip; for an ellipsis.
+	 *
+	 * @param string $text Text that may still hold HTML entities.
+	 */
+	private static function decode_entities( string $text ): string {
+		return html_entity_decode( $text, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
 	}
 
 	private static function json( array $value ): string {

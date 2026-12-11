@@ -29,6 +29,10 @@ wp post create --post_type=post --post_status=publish --post_title='Shaping a lo
   --post_content='<!-- wp:heading --><h2>Shaping</h2><!-- /wp:heading --><!-- wp:paragraph --><p title="tension > speed">Fold the dough&apos;s edges in.</p><!-- /wp:paragraph --><!-- wp:list --><ul><li>Fold</li><li>Roll</li></ul><!-- /wp:list -->'
 wp post create --post_type=post --post_status=draft --post_title='Draft about rye bread' \
   --post_content='This draft stays out of the tools.'
+# A straight apostrophe in the title, which wptexturize turns into &#8217;, and a body long enough that the
+# excerpt is trimmed and wp_trim_words appends its &hellip;: both must reach the model as plain characters.
+wp post create --post_type=post --post_status=publish --post_title="Don't rush the proof" \
+  --post_content='<!-- wp:paragraph --><p>Autolyse the flour and water for an hour before you add salt, then fold the dough every thirty minutes so the gluten builds slowly, and let it prove overnight in a cool place; a patient baker is rewarded with an open crumb, a crisp crust and a deep, nutty flavour throughout.</p><!-- /wp:paragraph -->'
 wp post create --post_type=page --post_status=publish --post_name=ask --post_title='Ask the club' \
   --post_content='[aiconnect_chat variant="inline" heading="Ask the club"]'
 wp post create --post_type=page --post_status=publish --post_name=ask-block --post_title='Ask with the block' \
