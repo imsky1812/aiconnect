@@ -7,8 +7,17 @@
 // keeps in memory the text of the messages it answered, the last 256 it wrote or read, and reads a
 // reference as the assistant message it names. Nothing is written to storage, so a chat restored
 // after a reload names messages the fetch never saw: the site sets `store: false` for those.
+// HONOURED lists the top level fields the reader takes into the request, `include` with a check of its value. IGNORED
+// lists the fields it leaves out: those that change neither the shape nor the content of the answer, and `reasoning`
+// and `truncation`, which tune how the model reasons and how much of a long input it reads, with settings the
+// wallet's chat format has no place for. The `verbosity` inside `text` is left out for the same reason. Any other
+// field gets a 400 that names it, a field OpenAI adds later too, until someone adds it to one of the lists. Among
+// them are `previous_response_id`, `conversation` and `prompt`, which name what OpenAI stores and the wallet keeps
+// none of, and `background`, which asks OpenAI to keep the answer for a later call.
+// A `configuration_update` item of the input changes the settings of the answers after it. Its text format is honoured
+// as the request's own, and its reasoning effort is left out as `reasoning` is.
 
-import { textOf } from '../chatContent.ts';
+import { instructionsText, textOf } from '../chatContent.ts';
 import type {
   AssistantMessage, ChatMessage, ChatResponse, ContentPart, JsonSchema, ResponseFormat, ToolCall, ToolChoice,
   ToolDefinition, Usage,
@@ -17,10 +26,11 @@ import type { WalletRequestError } from '../walletProvider.ts';
 import type { EventWriter } from './eventStream.ts';
 import type { WalletAnswer } from './walletAnswer.ts';
 import {
-  EMPTY_PARAMETERS, allowedToolUse, errorType, filePart, requestToolArguments, toolNameOf, toolResultContent,
+  EMPTY_PARAMETERS, LOGPROBS, allowedToolUse, declaredToolChoice, errorType, filePart, invalidField, objectList,
+  optionalText, refuseUnlistedFields, requestToolArguments, requiredObject, toolMode, toolNameOf, toolResultContent,
   unsupported, userContent,
 } from './wireProtocol.ts';
-import type { AnswerContext, StreamError, ToolUse, WireProtocol, WireRequest } from './wireProtocol.ts';
+import type { AnswerContext, RequestFields, StreamError, ToolUse, WireProtocol, WireRequest } from './wireProtocol.ts';
 
 interface InputPart {
   type: string;
@@ -29,6 +39,10 @@ interface InputPart {
   image_url?: string;
   file_data?: string;
   filename?: string;
+}
+
+interface TextSettings {
+  format?: { type: string; name?: string; schema?: JsonSchema; strict?: boolean };
 }
 
 interface InputItem {
@@ -40,6 +54,7 @@ interface InputItem {
   name?: string;
   arguments?: string;
   output?: string | InputPart[];
+  text?: TextSettings | null;
 }
 
 interface WireTool {
@@ -60,14 +75,37 @@ interface ResponsesBody {
   instructions?: string;
   tools?: WireTool[];
   tool_choice?: string | { type: string; name?: string; mode?: string; tools?: AllowedTool[] } | null;
-  text?: { format?: { type: string; name?: string; schema?: JsonSchema; strict?: boolean } };
+  text?: TextSettings;
   max_output_tokens?: number;
   temperature?: number;
   top_p?: number;
-  previous_response_id?: string;
-  conversation?: string | { id: string } | null;
+  parallel_tool_calls?: boolean;
+  include?: string[];
   stream?: boolean;
 }
+
+// The fields of the Responses reference (https://platform.openai.com/docs/api-reference/responses/create) the reader
+// takes.
+const HONOURED = new Set([
+  'input', 'instructions', 'tools', 'tool_choice', 'parallel_tool_calls', 'text', 'max_output_tokens', 'temperature',
+  'top_p', 'stream', 'include',
+]);
+
+// The model is the one the visitor picked for the site in the wallet. The next fields name, store, cache or bill the
+// request on OpenAI's side, pad the stream's events, or cap the calls of built-in tools, which the reader refuses.
+// `reasoning` sets the reasoning effort and its summary, and `truncation` lets OpenAI drop the middle of an input too
+// long for the model: the model answers on the thinking effort the visitor set in the wallet and reads the whole input.
+const IGNORED = new Set([
+  'model', 'user', 'safety_identifier', 'metadata', 'store', 'service_tier', 'prompt_cache_key',
+  'prompt_cache_retention', 'prompt_cache_options', 'stream_options', 'max_tool_calls', 'reasoning', 'truncation',
+]);
+
+const FIELDS: RequestFields = { honoured: HONOURED, ignored: IGNORED };
+
+// The fields of a `configuration_update` item (https://developers.openai.com/api/docs/guides/reasoning).
+const UPDATE_FIELDS: RequestFields = {
+  honoured: new Set(['type', 'text']), ignored: new Set(['id', 'reasoning']),
+};
 
 const ANSWERED_MESSAGES = 256;
 
@@ -97,11 +135,13 @@ class AnsweredMessages {
   }
 }
 
-// The conversation being read, with the name of each tool call for the results that answer it.
+// The conversation being read, with the name of each tool call for the results that answer it and the text format the
+// answer is asked in.
 interface Reading {
   messages: ChatMessage[];
   names: Map<string, string>;
   answered: AnsweredMessages;
+  format: TextSettings['format'];
 }
 
 function partOf(part: InputPart): ContentPart {
@@ -120,11 +160,11 @@ function partOf(part: InputPart): ContentPart {
   throw unsupported(`${part.type} content`);
 }
 
-function partsOf(content: string | InputPart[] | undefined): ContentPart[] {
+function partsOf(content: string | InputPart[] | undefined, field: string): ContentPart[] {
   if (typeof content === 'string') {
     return content ? [{ type: 'text', text: content }] : [];
   }
-  return (content ?? []).map(partOf);
+  return objectList(content, field).map(partOf);
 }
 
 // The id that ties a function call to its output, which neither may leave out.
@@ -151,11 +191,11 @@ function readFunctionCall({ messages, names }: Reading, item: InputItem): void {
 }
 
 function readMessage(item: InputItem): ChatMessage {
-  const parts = partsOf(item.content);
+  const parts = partsOf(item.content, 'content');
   switch (item.role) {
     case 'system':
     case 'developer':
-      return { role: 'system', content: textOf(parts) };
+      return { role: 'system', content: instructionsText(parts) };
     case 'user':
       return { role: 'user', content: userContent(parts) };
     case 'assistant':
@@ -173,6 +213,13 @@ function readReference({ messages, answered }: Reading, item: InputItem): void {
   messages.push({ role: 'assistant', content: answered.read(item.id) });
 }
 
+// Each setting of an update holds until a later update replaces it, so the last text format read is the one the answer
+// takes. An update of the reasoning effort alone leaves the format as it was.
+function readUpdate(reading: Reading, item: InputItem): void {
+  refuseUnlistedFields({ ...item }, UPDATE_FIELDS, 'configuration_update');
+  reading.format = item.text?.format ?? reading.format;
+}
+
 // Reasoning items hold the provider's own thinking, which another account cannot read.
 function readItem(reading: Reading, item: InputItem): void {
   if (item.type === 'item_reference') {
@@ -181,27 +228,34 @@ function readItem(reading: Reading, item: InputItem): void {
     readFunctionCall(reading, item);
   } else if (item.type === 'function_call_output') {
     const toolCallId = callIdOf(item);
-    const content = toolResultContent(partsOf(item.output));
+    const content = toolResultContent(partsOf(item.output, 'output'));
     reading.messages.push({ role: 'tool', toolCallId, name: toolNameOf(reading.names, toolCallId), content });
   } else if (item.type === undefined || item.type === 'message') {
     reading.messages.push(readMessage(item));
+  } else if (item.type === 'configuration_update') {
+    readUpdate(reading, item);
   } else if (item.type !== 'reasoning') {
     throw unsupported(`${item.type} input items`);
   }
 }
 
-function readInput(body: ResponsesBody, answered: AnsweredMessages): ChatMessage[] {
-  const reading: Reading = { messages: [], names: new Map(), answered };
+function readInput(body: ResponsesBody, answered: AnsweredMessages): Reading {
+  const reading: Reading = { messages: [], names: new Map(), answered, format: body.text?.format };
   if (body.instructions) {
     reading.messages.push({ role: 'system', content: body.instructions });
   }
-  const items = typeof body.input === 'string' ? [{ role: 'user', content: body.input }] : body.input ?? [];
+  const items = typeof body.input === 'string'
+    ? [{ role: 'user', content: body.input }]
+    : objectList(body.input, 'input');
   items.forEach((item) => readItem(reading, item));
-  return reading.messages;
+  return reading;
 }
 
-function readTools(tools?: WireTool[]): ToolDefinition[] | undefined {
-  return tools?.map((tool) => {
+function readTools(tools?: WireTool[] | null): ToolDefinition[] | undefined {
+  if (tools === undefined || tools === null) {
+    return undefined;
+  }
+  return objectList(tools, 'tools').map((tool) => {
     if (tool.type !== 'function' || !tool.name) {
       throw unsupported(`${tool.type} tools`);
     }
@@ -214,27 +268,32 @@ function readToolChoice(choice: ResponsesBody['tool_choice']): ToolChoice | unde
     return undefined;
   }
   if (typeof choice !== 'object') {
-    return choice as ToolChoice;
+    return toolMode(choice);
   }
   if (choice.type !== 'function' || !choice.name) {
     throw unsupported(`a ${choice.type} tool choice`);
+  }
+  if (typeof choice.name !== 'string') {
+    throw invalidField('tool_choice.name', 'a text');
   }
   return { name: choice.name };
 }
 
 // `allowed_tools` names the functions the model may call, in the mode `auto` or `required`.
-function readAllowedTools(mode: string | undefined, listed: AllowedTool[] = [], tools?: ToolDefinition[]): ToolUse {
+function readAllowedTools(listedMode: unknown, listed: AllowedTool[] = [], tools?: ToolDefinition[]): ToolUse {
+  const mode = optionalText(listedMode, 'tool_choice.mode');
   if (mode !== 'auto' && mode !== 'required') {
     throw unsupported(`the ${mode ?? 'missing'} mode of allowed_tools`);
   }
-  const names = listed.map((entry) => {
-    if (entry.type !== 'function') {
+  const names = objectList(listed, 'tool_choice.tools').map((entry) => {
+    if (optionalText(entry.type, 'tool_choice.tools.type') !== 'function') {
       throw unsupported(`${entry.type} tools in allowed_tools`);
     }
-    if (!entry.name) {
+    const name = optionalText(entry.name, 'tool_choice.tools.name');
+    if (!name) {
       throw unsupported('a function without a name in allowed_tools');
     }
-    return entry.name;
+    return name;
   });
   if (!names.length) {
     throw unsupported('allowed_tools without a function');
@@ -245,44 +304,58 @@ function readAllowedTools(mode: string | undefined, listed: AllowedTool[] = [], 
 function readToolUse(body: ResponsesBody): ToolUse {
   const tools = readTools(body.tools);
   const choice = body.tool_choice;
-  if (choice && typeof choice === 'object' && choice.type === 'allowed_tools') {
+  if (choice && typeof choice === 'object' && optionalText(choice.type, 'tool_choice.type') === 'allowed_tools') {
     return readAllowedTools(choice.mode, choice.tools, tools);
   }
-  return { tools, toolChoice: readToolChoice(choice) };
+  return { tools, toolChoice: declaredToolChoice(tools, readToolChoice(choice)) };
 }
 
+// OpenAI takes three text formats: text, a JSON object and JSON held to a schema. Any other type decides
+// a shape of answer the wallet cannot give, so it is refused rather than read as JSON.
 function readFormat(format: NonNullable<ResponsesBody['text']>['format']): ResponseFormat | undefined {
-  if (!format || format.type === 'text') {
+  if (!format) {
     return undefined;
   }
-  return { type: 'json', name: format.name, schema: format.schema, strict: format.strict };
+  if (typeof format.type !== 'string') {
+    throw invalidField('text.format.type', 'a text');
+  }
+  if (format.type === 'text') {
+    return undefined;
+  }
+  if (format.type === 'json_object') {
+    return { type: 'json' };
+  }
+  if (format.type === 'json_schema') {
+    const schema = requiredObject(format.schema, 'text.format.schema');
+    return { type: 'json', name: format.name, schema, strict: format.strict };
+  }
+  throw unsupported(`the ${format.type} response format`);
 }
 
-// Both options name a conversation the provider stores, and with `conversation` the AI SDK leaves out every earlier
-// answer that has an id. The wallet stores none, so the request would reach the model without them.
-function refuseStoredConversation(body: ResponsesBody): void {
-  if (body.previous_response_id) {
-    throw unsupported('previous_response_id: send the whole conversation, AI Wallet keeps none');
+// The single check of a request's fields. The check of a value comes first, since its message says what is missing.
+function refuseUntakenFields(raw: Record<string, unknown>): void {
+  if ((raw as ResponsesBody).include?.includes('message.output_text.logprobs')) {
+    throw unsupported(LOGPROBS);
   }
-  if (body.conversation) {
-    throw unsupported('conversation: send the whole conversation, AI Wallet keeps none');
-  }
+  refuseUnlistedFields(raw, FIELDS);
 }
 
 function read(raw: Record<string, unknown>, answered: AnsweredMessages): WireRequest {
+  refuseUntakenFields(raw);
   const body = raw as ResponsesBody;
-  refuseStoredConversation(body);
   const { tools, toolChoice } = readToolUse(body);
+  const { messages, format } = readInput(body, answered);
   return {
     request: {
-      messages: readInput(body, answered),
+      messages,
       tools,
       options: {
         maxTokens: body.max_output_tokens,
         temperature: body.temperature,
         topP: body.top_p,
         toolChoice,
-        responseFormat: readFormat(body.text?.format),
+        parallelToolCalls: body.parallel_tool_calls,
+        responseFormat: readFormat(format),
       },
     },
     stream: body.stream === true,
@@ -303,6 +376,8 @@ function functionCallItem(call: ToolCall) {
   };
 }
 
+// OpenAI's usage always counts the tokens written to its cache and those spent reasoning. The wallet reports neither,
+// so both count zero, and an app that reads them finds a number.
 function wireUsage(usage: Usage | undefined) {
   if (!usage) {
     return null;
@@ -310,8 +385,9 @@ function wireUsage(usage: Usage | undefined) {
   const { inputTokens, outputTokens, cachedInputTokens } = usage;
   return {
     input_tokens: inputTokens,
-    input_tokens_details: { cached_tokens: cachedInputTokens },
+    input_tokens_details: { cached_tokens: cachedInputTokens, cache_write_tokens: 0 },
     output_tokens: outputTokens,
+    output_tokens_details: { reasoning_tokens: 0 },
     total_tokens: inputTokens + outputTokens,
   };
 }
@@ -337,12 +413,16 @@ function outputItems(context: AnswerContext, { message }: ChatResponse) {
   return [...text, ...(message.toolCalls ?? []).map(functionCallItem)];
 }
 
+// The sequence number of each answer's next event. A failure's error event, which walletFetch writes once the stream
+// failed, takes it too: OpenAI numbers that event as well, and the Vercel AI SDK refuses one without a number.
+const nextSequence = new WeakMap<AnswerContext, number>();
+
 // Each event carries its type and a sequence number, as the provider numbers them.
-function eventSender(write: EventWriter) {
-  let sequence = 0;
+function eventSender(write: EventWriter, context: AnswerContext) {
   return (type: string, fields: Record<string, unknown>) => {
+    const sequence = nextSequence.get(context) ?? 0;
     write.send({ type, sequence_number: sequence, ...fields }, type);
-    sequence += 1;
+    nextSequence.set(context, sequence + 1);
   };
 }
 
@@ -366,7 +446,7 @@ function writeFunctionCall(send: ReturnType<typeof eventSender>, call: ToolCall,
 async function stream(
   answer: WalletAnswer, write: EventWriter, context: AnswerContext, answered: AnsweredMessages,
 ): Promise<void> {
-  const send = eventSender(write);
+  const send = eventSender(write, context);
   const id = `msg_${context.id}`;
   send('response.created', { response: responseObject(context, (await answer.started).model) });
   let streamed: string | undefined;
@@ -403,9 +483,12 @@ function errorBody(error: WalletRequestError) {
   return { error: { message: error.message, type: errorType(error.status), param: null, code: error.code ?? null } };
 }
 
-function streamError(error: WalletRequestError): StreamError {
+function streamError(error: WalletRequestError, context: AnswerContext): StreamError {
   return {
-    data: { type: 'error', code: errorType(error.status), message: error.message, param: null },
+    data: {
+      type: 'error', sequence_number: nextSequence.get(context) ?? 0, code: errorType(error.status),
+      message: error.message, param: null,
+    },
     event: 'error',
   };
 }

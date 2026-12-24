@@ -31,6 +31,17 @@ try {
     import { Composer, PartsProvider } from '@tensorpass/aiconnect-react/parts';
     await import('@tensorpass/aiconnect/guards');
     await import('@tensorpass/aiconnect/callback');
+    const { issueApprovalToken, verifyApprovalToken, MemoryApprovalTokenStore } =
+      await import('@tensorpass/aiconnect/approval-token');
+    const approvalKey = 'smoke test key of thirty two bytes';
+    const approvalCall = { toolName: 'smoke', arguments: { a: 1 }, visitorId: 'visitor' };
+    const approvalToken = issueApprovalToken({ ...approvalCall, expiresAt: Date.now() + 60_000 }, approvalKey);
+    const approved = await verifyApprovalToken(approvalToken, approvalCall, {
+      key: approvalKey, store: new MemoryApprovalTokenStore(),
+    });
+    assert.equal(approved.toolName, 'smoke');
+    const { LOCAL_CONNECT_SOURCES, LOCAL_PORTS } = await import('@tensorpass/aiconnect/local-connection');
+    assert.deepEqual(LOCAL_CONNECT_SOURCES, LOCAL_PORTS.map((port) => 'ws://127.0.0.1:' + port));
     await import('@tensorpass/aiconnect-design/brand-mark');
     await import('@tensorpass/aiconnect-react/launcher');
     const html = renderToString(createElement(AiConnectProvider, { client: new AiConnect() },
@@ -46,7 +57,10 @@ try {
   const cli = spawnNpm(['exec', '--no', '--', 'aiconnect'], { cwd: directory, encoding: 'utf8' });
   assert.equal(cli.status, 2, cli.stderr || cli.error?.message);
   assert.match(cli.stderr, /Usage: npx @tensorpass\/aiconnect/);
-  console.log('Fresh tarball install: Node imports, React server rendering and CLI passed');
+  const sources = spawnNpm(['exec', '--no', '--', 'aiconnect', 'local-sources'], { cwd: directory, encoding: 'utf8' });
+  assert.equal(sources.status, 0, sources.stderr || sources.error?.message);
+  assert.match(sources.stdout, /^ws:\/\/127\.0\.0\.1:47760( ws:\/\/127\.0\.0\.1:\d+){9}\n$/);
+  console.log('Fresh tarball install: Node imports, React server rendering and both CLI commands passed');
 } finally {
   await rm(directory, { recursive: true, force: true });
 }

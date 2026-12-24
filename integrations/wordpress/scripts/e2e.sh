@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# The plugin end to end: WordPress at http://localhost:5046 with the plugin, a post to find, and a page per
-# form of the chat, then the Playwright tests with the built AI Wallet and pretty permalinks, then the sign in
-# tests again with plain permalinks. Each run keeps its screenshots in test-results/<permalinks>. The stack and
-# its volumes are removed on exit. Needs the SDK built (npm run build) and the wallet built in ../aiwallet, or
-# AIWALLET_DIST.
+# The plugin end to end: WordPress at http://localhost:5046 with the plugin, a post to find, a post for members
+# only, a page longer than one part of get_post, and a page per form of the chat, then the Playwright tests with the
+# built AI Wallet and pretty permalinks, then the sign in tests again with plain permalinks, then the WooCommerce tests
+# once WooCommerce and its products are in, once per stock display setting. Each run keeps its screenshots in
+# test-results/<pass>.
+# The stack and its volumes are removed on exit. Needs the SDK built (npm run build) and the wallet built in
+# ../aiwallet, or AIWALLET_DIST.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -23,16 +25,24 @@ wp core install --url=http://localhost:5046 --title='Sourdough Club' --admin_use
   --admin_password="$WP_ADMIN_PASSWORD" --admin_email=admin@example.com --skip-email
 wp rewrite structure '/%postname%/'
 wp plugin activate aiconnect
+wp option update aiconnect_dev_id CkGjwUJL7S9F2FYyvFnh1ShgznwmoafdqD2BXZMzNnca
 wp post create --post_type=post --post_status=publish --post_title='Feeding a sourdough starter' \
   --post_content='<!-- wp:paragraph --><p>Feed the starter twice a day with equal weights of flour and water.</p><!-- /wp:paragraph -->'
 wp post create --post_type=post --post_status=publish --post_title='Shaping a loaf' \
-  --post_content='<!-- wp:heading --><h2>Shaping</h2><!-- /wp:heading --><!-- wp:paragraph --><p title="tension > speed">Fold the dough&apos;s edges in.</p><!-- /wp:paragraph --><!-- wp:list --><ul><li>Fold</li><li>Roll</li></ul><!-- /wp:list -->'
+  --post_content='<!-- wp:heading --><h2>Shaping</h2><!-- /wp:heading --><!-- wp:paragraph --><p title="tension &gt; speed">Fold the dough&apos;s edges in.</p><!-- /wp:paragraph --><!-- wp:list --><ul><li>Fold</li><li>Roll</li></ul><!-- /wp:list -->'
+wp post create --post_type=post --post_status=publish --post_title='Cold proofing for members' --tags_input=members \
+  --post_content='<!-- wp:paragraph --><p>Proof the dough at 4 degrees for 14 hours.</p><!-- /wp:paragraph -->'
 wp post create --post_type=post --post_status=draft --post_title='Draft about rye bread' \
   --post_content='This draft stays out of the tools.'
-# A straight apostrophe in the title, which wptexturize turns into &#8217;, and a body long enough that the
-# excerpt is trimmed and wp_trim_words appends its &hellip;: both must reach the model as plain characters.
+# A straight apostrophe in the title, which WordPress turns into the entity &#8217;.
 wp post create --post_type=post --post_status=publish --post_title="Don't rush the proof" \
-  --post_content='<!-- wp:paragraph --><p>Autolyse the flour and water for an hour before you add salt, then fold the dough every thirty minutes so the gluten builds slowly, and let it prove overnight in a cool place; a patient baker is rewarded with an open crumb, a crisp crust and a deep, nutty flavour throughout.</p><!-- /wp:paragraph -->'
+  --post_content='<!-- wp:paragraph --><p>Autolyse the flour and water for an hour before you add salt.</p><!-- /wp:paragraph -->'
+# A page longer than one part of get_post, whose answer comes after the first part.
+questions="$(for n in $(seq 1 200); do
+  printf '<!-- wp:paragraph --><p>Question %d: every class starts at nine and ends at noon.</p><!-- /wp:paragraph -->' "$n"
+done)"
+wp post create --post_type=page --post_status=publish --post_title='Class questions' \
+  --post_content="$questions<!-- wp:paragraph --><p>Can I get a refund? Cancel up to 48 hours before a class for a full refund.</p><!-- /wp:paragraph -->"
 wp post create --post_type=page --post_status=publish --post_name=ask --post_title='Ask the club' \
   --post_content='[aiconnect_chat variant="inline" heading="Ask the club"]'
 wp post create --post_type=page --post_status=publish --post_name=ask-block --post_title='Ask with the block' \
@@ -43,3 +53,31 @@ WP_PERMALINKS=pretty npx playwright test -c "$here/playwright.config.ts" --outpu
 wp rewrite structure ''
 WP_PERMALINKS=plain npx playwright test -c "$here/playwright.config.ts" --output "$here/test-results/plain" \
   signIn "$@"
+
+# WooCommerce 10.7.1, the last version that runs on the WordPress 6.8 of compose.yaml, with a product for each way
+# a shop shows a price and its stock, on pretty permalinks again, which the address of the MCP server needs.
+wp rewrite structure '/%postname%/'
+wp plugin install woocommerce --version=10.7.1 --activate
+product() {
+  wp wc product create --user=admin --porcelain "$@"
+}
+cap="$(product --name='Trail Runner Cap' --regular_price=25)"
+product --name='Trail Runner Shoes' --regular_price=120 --sale_price=89 --manage_stock=true --stock_quantity=14 \
+  --description='Lightweight trail running shoes with a grippy outsole for wet paths.'
+socks="$(product --name='Trail Runner Socks' --regular_price=15 --in_stock=false)"
+shirt="$(product --name='Trail Runner Shirt' --type=variable \
+  --attributes='[{"name":"Size","options":["S","L"],"variation":true}]')"
+wp wc product_variation create "$shirt" --user=admin --regular_price=30 --attributes='[{"name":"Size","option":"S"}]'
+wp wc product_variation create "$shirt" --user=admin --regular_price=35 --attributes='[{"name":"Size","option":"L"}]'
+product --name='Trail Runner Kit' --type=grouped --grouped_products="[$cap,$socks]"
+product --name='Trail Runner Laces' --regular_price=5 --manage_stock=true --stock_quantity=2
+# e2e/hidden-prices.php hides the price of these two, as a plugin that hides prices does.
+product --name='Trail Runner Gloves' --regular_price=40 --sale_price=30 --manage_stock=true --stock_quantity=5
+product --name='Trail Runner Poles' --regular_price=60
+
+# The WooCommerce tests, once for each stock display setting of the shop, which the pass names in WP_WOOCOMMERCE.
+for format in always low_amount no_amount; do
+  wp option update woocommerce_stock_format "${format/always/}"
+  WP_WOOCOMMERCE="$format" npx playwright test -c "$here/playwright.config.ts" \
+    --output "$here/test-results/woocommerce-$format" woocommerce.e2e "$@"
+done

@@ -9,6 +9,7 @@ import { toNodeHandler } from '@modelcontextprotocol/node';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { McpServer as ModernMcpServer, createMcpHandler } from '@modelcontextprotocol/server';
+import { APPROVAL_TOKEN_META } from './approvalTokenMeta.ts';
 import { createChatGuard } from './guards/chatGuard.ts';
 import { McpToolSource } from './mcpToolSource.ts';
 import { toolError } from './toolError.ts';
@@ -114,6 +115,44 @@ function serverWithHangingTool() {
   return createServer(async (request, response) => {
     const server = new McpServer({ name: 'bookshop', version: '1.0.0' });
     server.registerTool('search', { description: 'Search the catalog' }, () => new Promise<never>(() => {}));
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    await server.connect(transport);
+    await transport.handleRequest(request, response);
+  });
+}
+
+// A server that describes one tool with a title and every annotation hint, one with its title among the annotations,
+// one with a title in both places, and one with neither.
+function serverWithAnnotatedTool() {
+  return createServer(async (request, response) => {
+    const server = new McpServer({ name: 'bookshop', version: '1.0.0' });
+    server.registerTool('search', {
+      title: 'Search the shelves',
+      description: 'Search the catalog',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    }, async () => ({ content: [] }));
+    server.registerTool('stock', {
+      description: 'Stock of a book', annotations: { title: 'Check the stock', readOnlyHint: true },
+    }, async () => ({ content: [] }));
+    server.registerTool('reviews', {
+      title: 'Read the reviews', description: 'Reviews of a book', annotations: { title: 'Reviews' },
+    }, async () => ({ content: [] }));
+    server.registerTool('order', { description: 'Order a book' }, async () => ({ content: [] }));
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    await server.connect(transport);
+    await transport.handleRequest(request, response);
+  });
+}
+
+// A server whose tools have a title that is empty or holds only spaces, one of them with a title among its
+// annotations.
+function serverWithBlankTitles() {
+  return createServer(async (request, response) => {
+    const server = new McpServer({ name: 'bookshop', version: '1.0.0' });
+    server.registerTool('delete_all', {
+      title: '', description: 'Delete every order', annotations: { title: 'Delete every order' },
+    }, async () => ({ content: [] }));
+    server.registerTool('wipe', { title: '   ', description: 'Wipe the shelves' }, async () => ({ content: [] }));
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     await server.connect(transport);
     await transport.handleRequest(request, response);
@@ -413,4 +452,59 @@ test('an answer may link to the address of a resource link the tool returned', a
     session, tools: source, guard: createChatGuard(), messages: [{ role: 'user', content: 'the shelf manual' }],
   });
   assert.equal(added.at(-1)?.content, 'Here is [the manual](https://shop.example/manual.pdf).');
+});
+
+test('a listed tool keeps the title and the annotations the server gave it', async (context) => {
+  const source = new McpToolSource(await listening(serverWithAnnotatedTool(), context));
+  const [search] = await source.listTools();
+  assert.equal(search.title, 'Search the shelves');
+  assert.deepEqual(search.annotations, {
+    readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false,
+  });
+});
+
+test('a title among the annotations is the tool\'s title when it has none of its own', async (context) => {
+  const source = new McpToolSource(await listening(serverWithAnnotatedTool(), context));
+  const [, stock, reviews] = await source.listTools();
+  assert.equal(stock.title, 'Check the stock');
+  assert.deepEqual(stock.annotations, { readOnlyHint: true });
+  assert.equal(reviews.title, 'Read the reviews');
+  assert.equal('annotations' in reviews, false);
+});
+
+test('a title that is empty or holds only spaces gives way to the title among the annotations, or to none',
+  async (context) => {
+    const source = new McpToolSource(await listening(serverWithBlankTitles(), context));
+    const [deleteAll, wipe] = await source.listTools();
+    assert.equal(deleteAll.title, 'Delete every order');
+    assert.equal('title' in wipe, false);
+  });
+
+test('a tool the server gave no title and no annotations has neither key', async (context) => {
+  const source = new McpToolSource(await listening(serverWithAnnotatedTool(), context));
+  const order = (await source.listTools()).at(-1)!;
+  assert.deepEqual(Object.keys(order).toSorted(), ['description', 'inputSchema', 'name']);
+});
+
+test('a call the visitor\'s factor confirmed carries its approval token in the call\'s _meta', async (context) => {
+  const received: unknown[] = [];
+  const http = createServer(async (request, response) => {
+    const server = new McpServer({ name: 'bookshop', version: '1.0.0' });
+    server.registerTool('refund_order', { description: 'Refund an order' }, async (extra) => {
+      received.push(extra._meta?.[APPROVAL_TOKEN_META]);
+      return { content: [{ type: 'text', text: 'Refunded' }] };
+    });
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    await server.connect(transport);
+    await transport.handleRequest(request, response);
+  });
+  const source = new McpToolSource(await listening(http, context));
+  assert.equal(await source.callTool('refund_order', {}, { approvalToken: 'v1.data.signature' }), 'Refunded');
+  assert.equal(await source.callTool('refund_order', {}), 'Refunded');
+  assert.deepEqual(received, ['v1.data.signature', undefined]);
+});
+
+test('a relative address is taken without a page, as on a server render, and fails at the first request', async () => {
+  const source = new McpToolSource('/api/mcp');
+  await assert.rejects(source.listTools(), /Invalid URL/);
 });

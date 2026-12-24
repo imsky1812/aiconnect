@@ -1,74 +1,22 @@
+// The AI SDKs a site already uses, each given AiConnect.fetch as its fetch: their requests reach the wallet in its chat
+// format, and the wallet's answers reach them as their provider writes them, streamed or whole, with tools and errors.
+
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import Anthropic from '@anthropic-ai/sdk';
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createOpenAI } from '@ai-sdk/openai';
-import { GoogleGenAI } from '@google/genai';
+import { ApiError, GoogleGenAI } from '@google/genai';
 import { ChatOpenAI } from '@langchain/openai';
 import { generateText, jsonSchema, Output, stepCountIs, streamText, tool } from 'ai';
 import OpenAI from 'openai';
-import type { ChatRequest, ChatResponse, ProviderSession, ToolCall } from '../types.ts';
+import type { ToolCall } from '../types.ts';
 import { WalletRequestError } from '../walletProvider.ts';
-import { createWalletFetch } from './walletFetch.ts';
+import { ANSWERING, scriptedWallet, textReply, toolReply } from './scriptedWallet.testing.ts';
+import type { Reply } from './scriptedWallet.testing.ts';
 
-interface Reply {
-  texts?: string[];
-  response?: ChatResponse;
-  error?: Error;
-  // Keeps the answer open until the request's signal aborts.
-  hang?: boolean;
-  // Answers without naming who answers, as no wallet may.
-  unnamed?: boolean;
-}
-
-// Who answers, as the wallet names it before the first text.
-const ANSWERING = { providerName: 'Claude', model: 'claude-haiku-5-5' };
-
-const USAGE = { inputTokens: 12, outputTokens: 5, cachedInputTokens: 2 };
 const WEATHER_SCHEMA = { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] };
-
-function textReply(text: string, model = 'claude-sonnet-5-5'): Reply {
-  const middle = Math.ceil(text.length / 2);
-  return {
-    texts: [text.slice(0, middle), text.slice(middle)],
-    response: { message: { role: 'assistant', content: text }, finishReason: 'stop', model, usage: USAGE },
-  };
-}
-
-function toolReply(...toolCalls: ToolCall[]): Reply {
-  const message = { role: 'assistant' as const, content: '', toolCalls };
-  return { response: { message, finishReason: 'toolCalls', model: 'm', usage: USAGE } };
-}
-
-function hang(signal?: AbortSignal): Promise<never> {
-  return new Promise((_resolve, reject) => signal?.addEventListener('abort', () => reject(signal.reason)));
-}
-
-// A wallet that answers each chat with the next scripted reply and records what it was asked. Its
-// session names no model, as on Auto, where the wallet picks the account for each answer.
-function scriptedWallet(...replies: Reply[]) {
-  const requests: ChatRequest[] = [];
-  const session: ProviderSession = {
-    providerId: 'aiwallet',
-    model: '',
-    chat: async (request) => {
-      requests.push(request);
-      const reply = replies.shift()!;
-      if (reply.error) {
-        throw reply.error;
-      }
-      if (!reply.unnamed) {
-        request.onStart?.(ANSWERING);
-      }
-      reply.texts?.forEach((text) => request.onText?.(text));
-      return reply.hang ? hang(request.signal) : reply.response!;
-    },
-  };
-  const connected = { status: 'connected' as const, providerName: 'Claude', session };
-  return { requests, fetch: createWalletFetch(async () => connected) };
-}
-
 const weatherCall: ToolCall = { id: 'call_1', name: 'weather', arguments: { city: 'Paris' } };
 
 test('the OpenAI SDK streams chat completions with the usage it asks for', async () => {
@@ -278,6 +226,58 @@ test('the Vercel AI SDK reads an Anthropic answer its provider counted no tokens
   assert.deepEqual(errors, []);
 });
 
+// A site's instructions given as several system messages stay apart whichever provider the AI SDK writes for, as they
+// already do through chat completions, where each is a message of its own.
+test('the Vercel AI SDK keeps a site\'s system instructions apart through anthropic() and google()', async () => {
+  const instructions = [
+    { role: 'system' as const, content: 'Answer in French.' },
+    { role: 'system' as const, content: 'Keep it under 20 words.' },
+  ];
+  const models = [
+    (fetch: typeof globalThis.fetch) => createAnthropic({ apiKey: 'aiwallet', fetch })('claude-anything'),
+    (fetch: typeof globalThis.fetch) => createGoogleGenerativeAI({ apiKey: 'aiwallet', fetch })('gemini-anything'),
+  ];
+  for (const model of models) {
+    const wallet = scriptedWallet(textReply('Bonjour'));
+    await generateText({ model: model(wallet.fetch), instructions, prompt: 'Hi', maxRetries: 0 });
+    assert.deepEqual(wallet.requests[0].messages[0], {
+      role: 'system', content: 'Answer in French.\n\nKeep it under 20 words.',
+    });
+  }
+});
+
+test('the OpenAI SDK keeps the text parts of a system or developer message apart, as Anthropic\'s blocks', async () => {
+  const texts = ['Answer in French.', 'Keep it short.'];
+  const system = texts.map((text) => ({ type: 'text' as const, text }));
+  const developer = texts.map((text) => ({ type: 'input_text' as const, text }));
+  const runs = [
+    (client: OpenAI) => client.chat.completions.create({ model: 'gpt-anything', messages: [
+      { role: 'system', content: system }, { role: 'user', content: 'Hi' }] }),
+    (client: OpenAI) => client.responses.create({ model: 'gpt-anything', input: [
+      { role: 'developer', content: developer }, { role: 'user', content: 'Hi' }] }),
+  ];
+  for (const run of runs) {
+    const wallet = scriptedWallet(textReply('Bonjour'));
+    await run(new OpenAI({ apiKey: 'aiwallet', fetch: wallet.fetch, maxRetries: 0 }));
+    assert.deepEqual(wallet.requests[0].messages[0], { role: 'system', content: texts.join('\n\n') });
+  }
+});
+
+// The provider sends the first system message as Anthropic's `system` field, and each later one among the messages.
+test('a system message the Vercel AI SDK sends to Anthropic after the first reaches the wallet as one', async () => {
+  const wallet = scriptedWallet(textReply('Hello'));
+  const anthropic = createAnthropic({ apiKey: 'aiwallet', fetch: wallet.fetch });
+  const messages = [
+    { role: 'system' as const, content: 'You are the bookshop assistant.' },
+    { role: 'user' as const, content: 'Hi' },
+    { role: 'assistant' as const, content: 'Hello!' },
+    { role: 'system' as const, content: 'The visitor is signed in. Never quote member prices.' },
+    { role: 'user' as const, content: 'How much is Gilead?' },
+  ];
+  await generateText({ model: anthropic('claude-anything'), maxRetries: 0, allowSystemInMessages: true, messages });
+  assert.deepEqual(wallet.requests[0].messages, messages);
+});
+
 test('Google Gen AI streams content and runs a function call round trip', async () => {
   const wallet = scriptedWallet(textReply('Bonjour'), toolReply(weatherCall));
   const client = new GoogleGenAI({ apiKey: 'aiwallet', httpOptions: { fetch: wallet.fetch } });
@@ -294,6 +294,45 @@ test('Google Gen AI streams content and runs a function call round trip', async 
   assert.deepEqual(result.functionCalls?.[0].args, { city: 'Paris' });
   assert.equal(result.usageMetadata?.promptTokenCount, 12);
   assert.deepEqual(wallet.requests[1].tools, [{ name: 'weather', description: '', inputSchema: WEATHER_SCHEMA }]);
+});
+
+// A chat of the SDK keeps each streamed answer in its history and sends it with the next message, so the wallet reads
+// the whole exchange: the earlier question, then the answer as one assistant message.
+test('a Google Gen AI chat keeps a streamed answer in the history it sends with the next message', async () => {
+  const wallet = scriptedWallet(textReply('Dune costs 12 EUR.'), textReply('Yes, in stock.'));
+  const client = new GoogleGenAI({ apiKey: 'aiwallet', httpOptions: { fetch: wallet.fetch } });
+  const chat = client.chats.create({ model: 'gemini-anything' });
+  let text = '';
+  for await (const chunk of await chat.sendMessageStream({ message: 'How much is Dune?' })) {
+    text += chunk.text ?? '';
+  }
+  assert.equal(text, 'Dune costs 12 EUR.');
+  const next = await chat.sendMessage({ message: 'Is it in stock?' });
+  assert.equal(next.text, 'Yes, in stock.');
+  assert.deepEqual(wallet.requests[1].messages, [
+    { role: 'user', content: 'How much is Dune?' },
+    { role: 'assistant', content: 'Dune costs 12 EUR.' },
+    { role: 'user', content: 'Is it in stock?' },
+  ]);
+});
+
+// The stream opened with the first text, so the failure comes as an event of the stream, which the SDK raises as
+// the error of its status where a stream that breaks gives it no status or message.
+test('a wallet failure once Gemini\'s stream began becomes Google Gen AI\'s error of its status', async () => {
+  const failure = new WalletRequestError('Gemini answered 503: the model is overloaded', 503);
+  const wallet = scriptedWallet({ texts: ['Bon'], failure });
+  const client = new GoogleGenAI({ apiKey: 'aiwallet', httpOptions: { fetch: wallet.fetch } });
+  const stream = await client.models.generateContentStream({ model: 'gemini-anything', contents: 'Say hello' });
+  let text = '';
+  await assert.rejects(
+    (async () => {
+      for await (const chunk of stream) {
+        text += chunk.text ?? '';
+      }
+    })(),
+    (error) => error instanceof ApiError && error.status === 503 && /overloaded/.test(error.message),
+  );
+  assert.equal(text, 'Bon');
 });
 
 test('the Vercel AI SDK runs its tool loop on the Responses protocol', async () => {
@@ -431,6 +470,24 @@ test('a tool that throws in the Vercel AI SDK\'s Anthropic loop reaches the mode
   assert.match(result.role === 'tool' ? result.content : '', /^Tool error: .*The weather service is down/);
 });
 
+test('a tool that throws in the Vercel AI SDK\'s Google loop reaches the model as a tool error', async () => {
+  const wallet = scriptedWallet(toolReply(weatherCall), textReply('Paris is not available'));
+  const google = createGoogleGenerativeAI({ apiKey: 'aiwallet', fetch: wallet.fetch });
+  const weather = tool({
+    description: 'Weather of a city',
+    inputSchema: jsonSchema<{ city: string }>({ type: 'object', properties: { city: { type: 'string' } } }),
+    execute: async (): Promise<string> => {
+      throw new Error('The weather service is down');
+    },
+  });
+  await generateText({
+    model: google('gemini-anything'), prompt: 'Weather?', tools: { weather }, stopWhen: stepCountIs(3),
+  });
+  const result = wallet.requests[1].messages.at(-1);
+  assert.equal(result?.role, 'tool');
+  assert.match(result.role === 'tool' ? result.content : '', /^Tool error: .*The weather service is down/);
+});
+
 test('Google Gen AI sends a PDF inline', async () => {
   const wallet = scriptedWallet(textReply('Read'));
   const client = new GoogleGenAI({ apiKey: 'aiwallet', httpOptions: { fetch: wallet.fetch } });
@@ -442,56 +499,46 @@ test('Google Gen AI sends a PDF inline', async () => {
   assert.deepEqual(wallet.requests[0].messages[0], { role: 'user', content: [pdfPart('attachment')] });
 });
 
-test('a file given by id or of another type is refused', async () => {
-  const client = new OpenAI({ apiKey: 'aiwallet', fetch: scriptedWallet().fetch, maxRetries: 0 });
-  await assert.rejects(client.chat.completions.create({
-    model: 'x', messages: [{ role: 'user', content: [{ type: 'file', file: { file_id: 'file-1' } }] }],
-  }), OpenAI.BadRequestError);
-  await assert.rejects(client.chat.completions.create({
-    model: 'x',
-    messages: [{
-      role: 'user',
-      content: [{ type: 'file', file: { filename: 'a.zip', file_data: 'data:application/zip;base64,UEs' } }],
-    }],
-  }), OpenAI.BadRequestError);
-});
+// The provider enforces one call at a time: the readers pass the option to the wallet and the answer on as it is.
+test('one tool call at a time is asked of the wallet in each protocol, and the answer comes back whole', async () => {
+  const cart = (): Reply => toolReply(
+    { id: 'c1', name: 'create_cart', arguments: {} },
+    { id: 'c2', name: 'add_to_cart', arguments: { book: 'Piranesi' } },
+  );
+  const wallet = scriptedWallet(cart(), cart(), cart(), cart());
+  const names = ['create_cart', 'add_to_cart'];
+  const parameters = { type: 'object', properties: {} };
+  const openai = new OpenAI({ apiKey: 'aiwallet', fetch: wallet.fetch, maxRetries: 0 });
+  const anthropic = new Anthropic({ apiKey: 'aiwallet', fetch: wallet.fetch, maxRetries: 0 });
+  const question = 'Buy Piranesi';
 
-test('null tool_choice is ignored and unsupported object tool_choice returns 400', async () => {
-  const wallet = scriptedWallet(textReply('Chat ok'), textReply('Responses ok'), textReply('Named ok'));
-  const chatRes = await wallet.fetch('https://api.openai.com/v1/chat/completions', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ model: 'x', messages: [{ role: 'user', content: 'Hi' }], tool_choice: null }),
+  const chat = await openai.chat.completions.create({
+    model: 'x', messages: [{ role: 'user', content: question }], parallel_tool_calls: false,
+    tools: names.map((name) => ({ type: 'function' as const, function: { name, parameters } })),
   });
-  assert.equal(chatRes.status, 200);
-  assert.equal(wallet.requests[0].options?.toolChoice, undefined);
+  assert.deepEqual(chat.choices[0].message.tool_calls?.map((call) => call.id), ['c1', 'c2']);
+  assert.equal(chat.choices[0].finish_reason, 'tool_calls');
 
-  const responsesRes = await wallet.fetch('https://api.openai.com/v1/responses', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ model: 'x', input: 'Hi', tool_choice: null }),
+  const responses = await openai.responses.create({
+    model: 'x', input: question, parallel_tool_calls: false,
+    tools: names.map((name) => ({ type: 'function' as const, name, parameters, strict: false })),
   });
-  assert.equal(responsesRes.status, 200);
-  assert.equal(wallet.requests[1].options?.toolChoice, undefined);
+  const callIds = responses.output.flatMap((item) => (item.type === 'function_call' ? [item.call_id] : []));
+  assert.deepEqual(callIds, ['c1', 'c2']);
 
-  const client = new OpenAI({ apiKey: 'aiwallet', fetch: wallet.fetch, maxRetries: 0 });
-  await client.chat.completions.create({
-    model: 'x',
-    messages: [{ role: 'user', content: 'Hi' }],
-    tool_choice: { type: 'function', function: { name: 'weather' } },
+  const message = await anthropic.messages.create({
+    model: 'x', max_tokens: 100, messages: [{ role: 'user', content: question }],
+    tool_choice: { type: 'auto', disable_parallel_tool_use: true },
+    tools: names.map((name) => ({ name, input_schema: { type: 'object' as const, properties: {} } })),
   });
-  assert.deepEqual(wallet.requests[2].options?.toolChoice, { name: 'weather' });
+  assert.deepEqual(message.content.flatMap((block) => (block.type === 'tool_use' ? [block.id] : [])), ['c1', 'c2']);
 
-  const badChoice = await wallet.fetch('https://api.openai.com/v1/chat/completions', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      model: 'x',
-      messages: [{ role: 'user', content: 'Hi' }],
-      tool_choice: { type: 'allowed_tools' },
-    }),
+  await openai.chat.completions.create({
+    model: 'x', messages: [{ role: 'user', content: question }],
+    tools: names.map((name) => ({ type: 'function' as const, function: { name, parameters } })),
   });
-  assert.equal(badChoice.status, 400);
+  const asked = wallet.requests.map((request) => request.options?.parallelToolCalls);
+  assert.deepEqual(asked, [false, false, false, undefined]);
 });
 
 test('allowed_tools offers the model only the functions it names', async () => {

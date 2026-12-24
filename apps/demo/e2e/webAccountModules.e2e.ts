@@ -1,12 +1,14 @@
 // A module's chat with a web account, the gateway played: a TensorPass account without a plan gets the offer
 // to subscribe in the chat and in the search bar's answer, and is answered once the plan is active, the badge
-// names the plan's level in full on a phone, Sign out brings the connection step back, the question box grows
-// without a scrollbar for one line, an answer's addresses become short links above the site's own line under the
-// question box, and an answer's code block scrolls inside the module on a phone and copies its code.
+// names the plan's level in full on a phone, the account menu's sign out brings the connection step back, the
+// question box grows without a scrollbar for one line, an answer's addresses become short links above the site's own
+// line under the question box, an answer's code block scrolls inside the module on a phone and copies its code, and
+// an OpenRouter account with no credit left reads the address of its credits page beside Try again, then signs out
+// to another account.
 
 import { expect, test } from '@playwright/test';
-import type { Page } from '@playwright/test';
-import { BILLING_PAGE, playGateway, signedIn, SITE_KEY } from './playedGateway.ts';
+import type { BrowserContext, Page } from '@playwright/test';
+import { BILLING_PAGE, CORS, playGateway, signedIn, SITE_KEY } from './playedGateway.ts';
 
 async function ask(page: Page, question: string) {
   await page.getByRole('textbox', { name: 'Ask a question' }).fill(question);
@@ -73,7 +75,8 @@ test('on a phone the badge names the level in full, and Sign out brings the conn
   await ask(page, 'Another one');
   await expect(page.locator('.aic-answer')).toHaveCount(2);
 
-  await page.getByRole('button', { name: 'Sign out' }).click();
+  await page.getByRole('button', { name: 'Account' }).click();
+  await page.getByRole('menuitem', { name: 'Sign out of TensorPass' }).click();
   await expect(page.locator('.aic-question')).toHaveCount(0);
   await expect(page.getByText('Use your ChatGPT, Claude or Gemini plan here')).toBeVisible();
   await expect(page.locator('.aic-web').getByRole('button')).toHaveText(['Sign in with TensorPass',
@@ -152,4 +155,39 @@ test('an answer\'s code block shows its language, scrolls inside the module on a
   await expect(blocks.nth(1).getByRole('status')).toHaveText('Copied');
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(mount);
   await expect(copyMount).toBeVisible({ timeout: 4000 });
+});
+
+// OpenRouter refuses every chat with the 402 it gives an account with no credit left.
+async function playOpenRouterWithoutCredit(context: BrowserContext) {
+  await context.route('https://openrouter.ai/api/v1/models/**', (route) => route.fulfill({
+    headers: CORS, json: { data: { id: 'openrouter/auto', architecture: { input_modalities: ['text'] } } },
+  }));
+  await context.route('https://openrouter.ai/api/v1/chat/completions', (route) => (
+    route.request().method() === 'OPTIONS'
+      ? route.fulfill({ status: 204, headers: CORS })
+      : route.fulfill({ status: 402, headers: CORS, json: { error: { code: 402, message: 'Insufficient credits' } } })
+  ));
+}
+
+test('an OpenRouter account with no credit left reads where to add credit and signs out to another', async ({
+  page, context,
+}) => {
+  await playOpenRouterWithoutCredit(context);
+  await page.addInitScript(() => {
+    if (!sessionStorage.getItem('e2e-seeded')) {
+      sessionStorage.setItem('e2e-seeded', '1');
+      localStorage.setItem('aiconnect:web-account', JSON.stringify({ account: 'openrouter', key: 'sk-or-v1-played' }));
+    }
+  });
+  await page.goto('/?module=inline');
+  await ask(page, 'A calm book');
+  const error = page.locator('.aic-error');
+  await expect(error).toContainText('Your OpenRouter account has no credit left. Add credit at '
+    + 'https://openrouter.ai/settings/credits, or sign out to connect another account.');
+  await expect(error.getByRole('button')).toHaveText(['Try again']);
+
+  await page.locator('.aic-head').getByRole('button', { name: 'Account' }).click();
+  await page.getByRole('menuitem', { name: 'Sign out of OpenRouter' }).click();
+  await expect(page.locator('.aic-question')).toHaveCount(0);
+  await expect(page.locator('.aic-web').getByRole('button')).toHaveText(['Sign in with OpenRouter']);
 });

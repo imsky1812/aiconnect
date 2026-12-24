@@ -9,6 +9,10 @@ export const heFailures: FailureMessages = {
       + 'המתינו לחודש הבא.',
     plan_level_not_included: 'המסלול שלכם ב TensorPass אינו כולל את רמת הבינה הזו. בחרו רמה אחרת בתוך {wallet}, או '
       + 'עברו למסלול גדול יותר.',
+    free_used: 'השתמשתם בתשובות החינמיות באתר הזה. התחברו כדי להמשיך לשאול.',
+    free_busy: 'התשובות החינמיות באתר הזה מושהות להיום. התחברו כדי להמשיך לשאול.',
+    free_refused: 'תשובות חינמיות אינן זמינות כאן. התחברו כדי להמשיך לשאול.',
+    free_week_used: 'השתמשתם בתשובות החינמיות של השבוע. בחרו מסלול TensorPass כדי להמשיך לשאול.',
     account_signed_out: '{account} ניתק אתכם. התחברו שוב ל {account} בתוך {wallet}, ואז נסו שוב.',
     account_key_invalid: '{account} דחה את מפתח הגישה שלכם. החליפו אותו בתוך {wallet}, ואז נסו שוב.',
     account_no_credit: 'בחשבון {account} שלכם לא נשאר קרדיט. הוסיפו קרדיט אצל {account}, או בחרו חשבון אחר בתוך '
@@ -45,7 +49,7 @@ export const heFailures: FailureMessages = {
   local: {
     approval_needed: 'TensorPass ממתין לאישור שלכם לאתר הזה. הקישו על ההתראה של TensorPass כדי לאשר אותו.',
     wallet_window_closed: 'TensorPass נסגר לפני הסוף. הקישו שוב על שימוש ב TensorPass כדי לסיים.',
-    wallet_stopped: 'TensorPass נסגר בטלפון הזה. פתחו את TensorPass, ואז נסו שוב.',
+    wallet_stopped: 'TensorPass הפסיק להגיב בטלפון הזה. פתחו את TensorPass, ואז נסו שוב.',
   },
   web: {
     plan_inactive: 'המסלול שלכם ב TensorPass אינו פעיל. בחרו מסלול כדי להמשיך להשתמש בו.',
@@ -54,7 +58,8 @@ export const heFailures: FailureMessages = {
     plan_level_not_included: 'המסלול שלכם ב TensorPass אינו כולל את רמת הבינה הזו. עברו למסלול גדול יותר כדי '
       + 'להשתמש בה.',
     account_signed_out: '{account} ניתק אתכם. חברו שוב את הבינה המלאכותית כדי להתחבר.',
-    account_no_credit: 'בחשבון {account} שלכם לא נשאר קרדיט. הוסיפו קרדיט אצל {account}, או חברו חשבון אחר.',
+    account_no_credit: 'בחשבון {account} שלכם לא נשאר קרדיט. הוסיפו קרדיט בכתובת '
+      + 'https://openrouter.ai/settings/credits, או התנתקו כדי לחבר חשבון אחר.',
     account_limit: '{account} הגיע למגבלת השימוש שלו כרגע. נסו שוב מאוחר יותר.',
     model_unavailable: '{account} לא מציע את המודל שהאתר הזה משתמש בו. חברו חשבון אחר, או נסו שוב מאוחר יותר.',
     provider_refused: '{account} לא הצליח לענות על השאלה הזו. נסו שוב בעוד רגע.',

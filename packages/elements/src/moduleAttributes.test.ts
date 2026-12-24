@@ -1,10 +1,11 @@
 // The element attributes read into module props: the guards attribute keeps a policy of every GuardPolicy
-// field and drops one whose field is unknown or of the wrong shape, and tool-images="false" keeps the tools' images
-// from the model.
+// field and drops one whose field is unknown or of the wrong shape, tool-images="false" keeps the tools' images
+// from the model, approval takes a mode, with Ask for the attribute alone and for a value it does not know, and
+// locale takes a language the modules speak, with English for any other name.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { moduleProps } from './moduleAttributes.ts';
+import { elementProps, localeOf, moduleProps } from './moduleAttributes.ts';
 
 function fakeElement(attributes: Record<string, string>): HTMLElement {
   return {
@@ -52,4 +53,55 @@ test('tool-images="false" keeps the tools\' images from the model, and any other
   assert.equal(toolImagesOf('true'), undefined);
   assert.equal(toolImagesOf('no'), undefined);
   assert.equal(error.mock.callCount(), 1);
+});
+
+test('the approval attribute takes ask, auto or trust, and Ask alone or for a value it does not know', (t) => {
+  const error = t.mock.method(console, 'error', () => undefined);
+  const approvalOf = (value?: string) => moduleProps(fakeElement(value === undefined ? {} : { approval: value }))
+    .approval;
+  assert.equal(approvalOf(), undefined, 'approval stays off without the attribute');
+  assert.equal(approvalOf('ask'), 'ask');
+  assert.equal(approvalOf('auto'), 'auto');
+  assert.equal(approvalOf(' trust '), 'trust');
+  assert.equal(approvalOf(''), 'ask');
+  assert.equal(error.mock.callCount(), 0);
+  assert.equal(approvalOf('Auto mode'), 'ask');
+  assert.equal(error.mock.callCount(), 1);
+});
+
+test('the approval property gives a whole policy and wins over the attribute\'s mode', () => {
+  const policy = { mode: 'auto' as const, rules: [{ tool: 'refund_*', when: () => true, effect: 'ask' as const }] };
+  assert.equal(elementProps(fakeElement({ approval: 'trust' }), { approval: policy }).approval, policy);
+  assert.equal(elementProps(fakeElement({ approval: 'trust' }), {}).approval, 'trust');
+  assert.equal(elementProps(fakeElement({}), {}).approval, undefined);
+});
+
+test('the locale attribute takes a language the modules speak, and English for any other name', (t) => {
+  const error = t.mock.method(console, 'error', () => undefined);
+  const localeFor = (value?: string) => localeOf(fakeElement(value === undefined ? {} : { locale: value }));
+  assert.equal(localeFor(), 'en');
+  assert.equal(localeFor('fr'), 'fr');
+  assert.equal(error.mock.callCount(), 0);
+  // The names every object inherits are no language either.
+  for (const name of ['de', 'constructor', 'toString', 'hasOwnProperty', '__proto__']) {
+    assert.equal(localeFor(name), 'en', name);
+  }
+  assert.equal(error.mock.callCount(), 5);
+});
+
+test('a regional tag enables the language it belongs to', (t) => {
+  const error = t.mock.method(console, 'error', () => undefined);
+  const localeFor = (value: string) => localeOf(fakeElement({ locale: value }));
+  const regional = [
+    ['ar-EG', 'ar'], ['ar-SA', 'ar'], ['AR-eg', 'ar'], ['fr_CA', 'fr'], ['fr-CA', 'fr'], [' he-IL ', 'he'],
+  ];
+  for (const [tag, language] of regional) {
+    assert.equal(localeFor(tag), language, tag);
+  }
+  assert.equal(error.mock.callCount(), 0);
+  // A region of a language the modules do not speak, or a name that only starts like one, is still English.
+  for (const tag of ['de-AT', 'arabic', 'constructor-x', '-ar']) {
+    assert.equal(localeFor(tag), 'en', tag);
+  }
+  assert.equal(error.mock.callCount(), 4);
 });

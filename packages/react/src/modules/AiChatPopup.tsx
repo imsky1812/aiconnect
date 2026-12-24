@@ -16,10 +16,10 @@ export interface AiChatPopupProps extends AiModuleProps, AiOverlayProps {}
 
 export function AiChatPopup({ ref, ...props }: AiChatPopupProps) {
   const { moduleMessages } = useAiConnect();
-  const chat = useModuleChat(props);
+  const chat = useModuleChat({ ...props, variant: 'popup' });
   const {
-    open, show, close, toggle, layerRef, fieldRef, launcherRef, titleId, layerId,
-  } = useOverlay(props, 'phone');
+    open, show, close, toggle, layerRef, fieldRef, launcherRef, titleId, layerId, layer,
+  } = useOverlay(props, 'phone', { key: chat.keptAs, restored: chat.restored });
   useModuleHandle(ref, chat.ask, show);
   const label = props.launcherLabel ?? (open ? moduleMessages.closeChat : moduleMessages.openChat);
   return (
@@ -27,7 +27,7 @@ export function AiChatPopup({ ref, ...props }: AiChatPopupProps) {
       <section ref={layerRef} id={layerId} className={moduleClass('popup', props.className)}
         dir={moduleMessages.dir} role="dialog" aria-labelledby={titleId} tabIndex={-1} hidden={!open}>
         <ChatFrame module={props} chat={chat} title={props.title ?? moduleMessages.title} titleId={titleId}
-          fieldRef={fieldRef} onClose={close} />
+          fieldRef={fieldRef} onClose={close} layer={layer} />
       </section>
       {props.hideLauncher ? null : (
         <button ref={launcherRef} type="button" className="aic-fab" dir={moduleMessages.dir} aria-label={label}

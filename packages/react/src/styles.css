@@ -6,7 +6,9 @@
 @import './modules/styles/base.css';
 @import './modules/styles/launchers.css';
 @import './modules/styles/conversation.css';
+@import './modules/styles/menu.css';
 @import './modules/styles/turn.css';
+@import './modules/styles/approval.css';
 @import './modules/styles/answer.css';
 @import './modules/styles/prompt.css';
 @import './modules/styles/composer.css';

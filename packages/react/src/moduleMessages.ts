@@ -2,13 +2,16 @@
 // `moduleMessages`, to match its voice. The modules also read the connect window's copy for the
 // connection steps they show.
 
+import { builtInApprovalMessages } from './approvalMessages.ts';
+import type { ApprovalMessages } from './approvalMessages.ts';
 import { builtInLauncherMessages } from './launcher.ts';
 import type { LauncherMessages } from './launcher.ts';
 import type { Locale } from './pickerMessages.ts';
 
 // The modules' copy. The direction, the headings and the labels of the buttons that open a chat come from
-// the launcher module, which the Web Components' loader reads too.
-export interface ModuleMessages extends LauncherMessages {
+// the launcher module, which the Web Components' loader reads too, and the words of tool approval from
+// approvalMessages.ts.
+export interface ModuleMessages extends LauncherMessages, ApprovalMessages {
   intro: string;
   placeholder: string;
   searchPlaceholder: string;
@@ -22,6 +25,10 @@ export interface ModuleMessages extends LauncherMessages {
   clear: string;
   question: string;
   answersWith: string;
+  // The account menu beside the module's close button: its button, and the sign out of the web account signed in on
+  // the page. `{account}` stands for the account's name, such as OpenRouter.
+  accountMenu: string;
+  signOutOf: string;
   thinking: string;
   toolRunning: string;
   toolDone: string;
@@ -70,6 +77,7 @@ export interface ModuleMessages extends LauncherMessages {
 
 const enModules: ModuleMessages = {
   ...builtInLauncherMessages.en,
+  ...builtInApprovalMessages.en,
   intro: 'What would you like to know?',
   placeholder: 'Ask a question',
   searchPlaceholder: 'Search or ask a question',
@@ -83,11 +91,13 @@ const enModules: ModuleMessages = {
   clear: 'Clear',
   question: 'Your question',
   answersWith: 'Answers with',
+  accountMenu: 'Account',
+  signOutOf: 'Sign out of {account}',
   thinking: 'Thinking',
   toolRunning: 'running',
   toolDone: 'done',
   toolFailed: 'Failed',
-  toolStopped: 'stopped',
+  toolStopped: 'Outcome unknown',
   connect: 'Connect your AI',
   pendingText: 'Your question is ready. Connect your AI to see the answer.',
   retry: 'Try again',
@@ -122,6 +132,7 @@ const enModules: ModuleMessages = {
 
 const frModules: ModuleMessages = {
   ...builtInLauncherMessages.fr,
+  ...builtInApprovalMessages.fr,
   intro: 'Que voulez-vous savoir\u00a0?',
   placeholder: 'Posez votre question',
   searchPlaceholder: 'Cherchez ou posez une question',
@@ -135,11 +146,13 @@ const frModules: ModuleMessages = {
   clear: 'Effacer',
   question: 'Votre question',
   answersWith: 'Répond avec',
+  accountMenu: 'Compte',
+  signOutOf: 'Se déconnecter de {account}',
   thinking: 'Réflexion en cours',
   toolRunning: 'en cours',
   toolDone: 'terminé',
   toolFailed: 'Échec',
-  toolStopped: 'arrêté',
+  toolStopped: 'Résultat inconnu',
   connect: 'Connecter votre IA',
   pendingText: 'Votre question est prête. Connectez votre IA pour voir la réponse.',
   retry: 'Réessayer',
@@ -175,6 +188,7 @@ const frModules: ModuleMessages = {
 
 const heModules: ModuleMessages = {
   ...builtInLauncherMessages.he,
+  ...builtInApprovalMessages.he,
   intro: 'מה תרצו לדעת?',
   placeholder: 'כתבו שאלה',
   searchPlaceholder: 'חפשו או שאלו שאלה',
@@ -188,11 +202,13 @@ const heModules: ModuleMessages = {
   clear: 'ניקוי',
   question: 'השאלה שלכם',
   answersWith: 'עונה עם',
+  accountMenu: 'חשבון',
+  signOutOf: 'התנתקות מ {account}',
   thinking: 'חושב',
   toolRunning: 'פועל',
   toolDone: 'הסתיים',
   toolFailed: 'נכשל',
-  toolStopped: 'נעצר',
+  toolStopped: 'התוצאה לא ידועה',
   connect: 'חיבור הבינה המלאכותית',
   pendingText: 'השאלה שלכם מוכנה. חברו את הבינה המלאכותית שלכם כדי לראות את התשובה.',
   retry: 'ניסיון נוסף',
@@ -227,6 +243,7 @@ const heModules: ModuleMessages = {
 
 const arModules: ModuleMessages = {
   ...builtInLauncherMessages.ar,
+  ...builtInApprovalMessages.ar,
   intro: 'ماذا تريد أن تعرف؟',
   placeholder: 'اطرح سؤالًا',
   searchPlaceholder: 'ابحث أو اطرح سؤالًا',
@@ -240,11 +257,13 @@ const arModules: ModuleMessages = {
   clear: 'مسح',
   question: 'سؤالك',
   answersWith: 'يجيب عبر',
+  accountMenu: 'الحساب',
+  signOutOf: 'تسجيل الخروج من {account}',
   thinking: 'يفكر',
   toolRunning: 'قيد التشغيل',
   toolDone: 'تم',
   toolFailed: 'فشل',
-  toolStopped: 'متوقف',
+  toolStopped: 'النتيجة غير معروفة',
   connect: 'اربط الذكاء الاصطناعي الخاص بك',
   pendingText: 'سؤالك جاهز. اربط الذكاء الاصطناعي الخاص بك لرؤية الإجابة.',
   retry: 'إعادة المحاولة',
@@ -279,6 +298,7 @@ const arModules: ModuleMessages = {
 
 const zhModules: ModuleMessages = {
   ...builtInLauncherMessages.zh,
+  ...builtInApprovalMessages.zh,
   intro: '你想了解什么？',
   placeholder: '提个问题',
   searchPlaceholder: '搜索或提问',
@@ -292,11 +312,13 @@ const zhModules: ModuleMessages = {
   clear: '清除',
   question: '你的问题',
   answersWith: '回答使用',
+  accountMenu: '账户',
+  signOutOf: '退出 {account} 账户',
   thinking: '思考中',
   toolRunning: '运行中',
   toolDone: '完成',
   toolFailed: '失败',
-  toolStopped: '已停止',
+  toolStopped: '结果未知',
   connect: '连接你的 AI',
   pendingText: '你的问题已准备好。连接你的 AI 即可查看回答。',
   retry: '重试',

@@ -1,14 +1,16 @@
 // `<aiconnect-chat>`: the chat module in one of its four forms, chosen by `variant` (`inline`, the
 // default, `panel`, `popup` or `page`). The forms that open over the page follow the `open`
 // attribute, which the element sets and clears itself as the visitor opens and closes them, and
-// announce each change with an `aiconnect-toggle` event.
+// announce each change with an `aiconnect-toggle` event, whose `restored` is true when the chat opens again because
+// the visitor left it open on the page before. The chat keeps its conversation for the rest of the tab's visit, so
+// the chat of the next page takes it back.
 
 import type { ComponentType } from 'react';
-import type { ToolSource } from '@tensorpass/aiconnect';
 import { AiChatInline, AiChatPage, AiChatPanel, AiChatPopup } from '@tensorpass/aiconnect-react';
 import type { AiChatPanelProps } from '@tensorpass/aiconnect-react';
-import { moduleProps, SHARED_ATTRIBUTES } from './moduleAttributes.ts';
+import { SHARED_ATTRIBUTES } from './moduleAttributes.ts';
 import { ModuleElement } from './ModuleElement.tsx';
+import type { SharedProps } from './ModuleElement.tsx';
 
 const OVERLAYS: Record<string, ComponentType<AiChatPanelProps>> = {
   panel: AiChatPanel,
@@ -35,14 +37,15 @@ export class ChatElement extends ModuleElement {
     this.open = false;
   }
 
-  #openChange = (open: boolean): void => {
+  #openChange = (open: boolean, { restored }: { restored: boolean }): void => {
     this.open = open;
-    this.dispatchEvent(new CustomEvent('aiconnect-toggle', { detail: { open }, bubbles: true, composed: true }));
+    this.dispatchEvent(new CustomEvent('aiconnect-toggle', {
+      detail: { open, restored }, bubbles: true, composed: true,
+    }));
   };
 
-  protected module(tools: ToolSource | undefined) {
+  protected module(props: SharedProps) {
     const variant = this.getAttribute('variant') ?? 'inline';
-    const props = { ...moduleProps(this), tools, footer: this.footer() };
     if (variant === 'inline') {
       return <AiChatInline {...props} />;
     }

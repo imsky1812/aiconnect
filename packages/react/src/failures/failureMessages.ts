@@ -18,7 +18,8 @@ export interface FailureMessages {
   codes: Record<WalletFailureCode, string>;
   // Where the TensorPass app answers a page in another browser of the same phone.
   local: Partial<Record<WalletFailureCode, string>>;
-  // Where an account signed in on the page answers, with no wallet.
+  // Where an account signed in on the page answers, with no wallet. OpenRouter is the one such account that sells
+  // credit, so the line of `account_no_credit` gives the address of its credits page.
   web: Partial<Record<WalletFailureCode, string>>;
   // A failure without a code.
   generic: string;
@@ -31,6 +32,15 @@ export const builtInFailureMessages: Record<Locale, FailureMessages> = {
   ar: arFailures,
   zh: zhFailures,
 };
+
+// A site's own failure words laid over the built in words of the page's language, so a code its `codes` leave out
+// gets the built in line, where failureText would otherwise read an undefined line and throw. A site that wrote its
+// words for an earlier version lacks the codes added since, such as the free answers' of 0.1.25. The site's own
+// `local`, `web` and `generic` stay as it set them.
+export function failureCopyOf(locale: Locale, own: FailureMessages): FailureMessages {
+  const builtIn = builtInFailureMessages[locale];
+  return { ...builtIn, ...own, codes: { ...builtIn.codes, ...own.codes } };
+}
 
 // Who answered the request that failed: the wallet's host, or none for an account signed in on the page.
 export interface FailureContext {
