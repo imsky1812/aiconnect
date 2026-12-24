@@ -20,6 +20,17 @@ test('structured content alone reads as its JSON, and a text block that holds it
   assert.equal(toolResultText({ content: mirrored, structuredContent }), mirrored[0].text);
 });
 
+test('a text block mirrors the structured content whatever order its keys are in, and is not read twice', () => {
+  const structuredContent = { title: 'Piranesi', copies: 3, tags: ['maze', 'tide'] };
+  // The same fields, written in another order, with the array order kept.
+  const mirrored = [{ type: 'text' as const, text: '{"copies":3,"tags":["maze","tide"],"title":"Piranesi"}' }];
+  assert.equal(toolResultText({ content: mirrored, structuredContent }), mirrored[0].text);
+  // A different array order is a different value, so the structured content is still sent.
+  const reordered = [{ type: 'text' as const, text: '{"title":"Piranesi","copies":3,"tags":["tide","maze"]}' }];
+  const read = JSON.parse(toolResultText({ content: reordered, structuredContent }));
+  assert.deepEqual(read.structuredContent, structuredContent);
+});
+
 test('structured content that no text block holds comes after the text', () => {
   const read = JSON.parse(toolResultText({
     content: [{ type: 'text', text: 'One book matches.' }],

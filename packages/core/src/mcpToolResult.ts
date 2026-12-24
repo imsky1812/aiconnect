@@ -43,13 +43,38 @@ function blockValue(block: ContentBlock): unknown {
   }
 }
 
-// Whether a text block holds the structured content as JSON, as the specification asks a tool to add.
+// Whether two JSON values are the same, with an object's keys compared by name rather than by their order, so
+// a text block is seen to hold the structured content even when the tool wrote the same fields in another order.
+function sameJson(a: unknown, b: unknown): boolean {
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
+    return a === b;
+  }
+  const array = Array.isArray(a);
+  if (array !== Array.isArray(b)) {
+    return false;
+  }
+  if (array) {
+    const left = a as unknown[];
+    const right = b as unknown[];
+    return left.length === right.length && left.every((item, at) => sameJson(item, right[at]));
+  }
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(left);
+  if (keys.length !== Object.keys(right).length) {
+    return false;
+  }
+  return keys.every((key) => key in right && sameJson(left[key], right[key]));
+}
+
+// Whether a text block holds the structured content as JSON, as the specification asks a tool to add. Keys may
+// be in any order, so a conforming tool's mirror block is read once, not sent to the model a second time.
 function mirrors(block: ContentBlock, structured: unknown): boolean {
   if (block.type !== 'text') {
     return false;
   }
   try {
-    return JSON.stringify(JSON.parse(block.text)) === JSON.stringify(structured);
+    return sameJson(JSON.parse(block.text), structured);
   } catch {
     return false;
   }
