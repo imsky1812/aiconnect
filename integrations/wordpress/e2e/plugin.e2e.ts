@@ -10,6 +10,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { expect, test } from '@playwright/test';
 import type { BrowserContext, Page } from '@playwright/test';
+import { logInAsAdmin } from './adminLogin.ts';
 
 const SITE = 'http://localhost:5046';
 const MCP_URL = `${SITE}/wp-json/aiconnect/v1/mcp`;
@@ -197,10 +198,7 @@ test('the block writes the chat with the site\'s MCP server, return page and dev
 });
 
 test('the editor inserts the chat block and shows its settings', async ({ page }) => {
-  await page.goto(`${SITE}/wp-login.php`);
-  await page.getByLabel('Username or Email Address').fill('admin');
-  await page.getByLabel('Password', { exact: true }).fill(process.env.WP_ADMIN_PASSWORD ?? '');
-  await page.getByRole('button', { name: 'Log In' }).click();
+  await logInAsAdmin(page, SITE);
   await page.goto(`${SITE}/wp-admin/post-new.php`);
   const welcome = page.getByRole('dialog', { name: /Welcome/ });
   if (await welcome.isVisible({ timeout: 5000 }).catch(() => false)) {
@@ -298,5 +296,16 @@ test('a search finds the pages with some of its words, and a long page\'s passag
   expect((await search('refund'))[0].title).toBe('Class questions');
   const none = await client.callTool({ name: 'search_posts', arguments: { query: 'croissant lamination' } });
   expect(toolText(none)).toBe('No post or page matches "croissant lamination". Try other words.');
+  await client.close();
+});
+
+// Burmese, Hindi, Bengali, Tamil and Thai write their vowels as combining marks, and the search cut each word at its
+// marks, so a Burmese query of three words, two of them on the page, found nothing.
+test('a search keeps the combining marks of a word, so a Burmese query finds a page with two words', async () => {
+  const client = await mcpClient();
+  const [page] = JSON.parse(toolText(
+    await client.callTool({ name: 'search_posts', arguments: { query: 'အတန်း ပယ်ဖျက် မူဝါဒ' } }),
+  ));
+  expect(page.title).toBe('အတန်း မေးခွန်းများ');
   await client.close();
 });

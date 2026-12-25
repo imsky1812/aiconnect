@@ -35,7 +35,25 @@ final class AIConnect_WooCommerce {
 		if ( ! $product ) {
 			return array();
 		}
+		self::ensure_customer();
 		return self::price( $product ) + self::stock( $product );
+	}
+
+	/**
+	 * WooCommerce sets up its customer on a page and not on a REST request, and taxes a product for no address at all
+	 * without one, so a shop that locates its visitors showed a price with tax on the page and gave the tools the price
+	 * without it. The customer gets the location WooCommerce gives a new visitor. It is not read from the session, since
+	 * wc_load_cart() ends the session of a signed in shopper on a request that WordPress runs with no user.
+	 */
+	private static function ensure_customer(): void {
+		if ( WC()->customer ) {
+			return;
+		}
+		$location = wc_get_customer_default_location();
+		$customer = new WC_Customer();
+		$customer->set_billing_location( $location['country'], $location['state'] );
+		$customer->set_shipping_location( $location['country'], $location['state'] );
+		WC()->customer = $customer;
 	}
 
 	/**

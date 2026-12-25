@@ -241,7 +241,9 @@ final class AIConnect_Mcp {
 	 * @param string $query The visitor's model's query.
 	 */
 	private static function query_words( string $query ): array {
-		$words = preg_split( '/[^\p{L}\p{N}]+/u', mb_strtolower( $query ), -1, PREG_SPLIT_NO_EMPTY );
+		// A word keeps its combining marks (\p{M}). Burmese, Hindi, Bengali, Tamil and Thai write their vowels as marks,
+		// and Arabic and Hebrew their short vowels, so a split at each mark would cut every word into pieces.
+		$words = preg_split( '/[^\p{L}\p{M}\p{N}]+/u', mb_strtolower( $query ), -1, PREG_SPLIT_NO_EMPTY );
 		$kept  = array_filter(
 			array_unique( false === $words ? array() : $words ),
 			fn( string $word ) => mb_strlen( $word ) >= self::MIN_WORD
